@@ -179,7 +179,6 @@ func TestLineRejects(t *testing.T) {
 		"long ref":          func(t *Transfer) { t.CustomerRef = strings.Repeat("A", 21) },
 		"lower-case ref":    func(t *Transfer) { t.CustomerRef = "gj1" },
 		"over BI-FAST cap":  func(t *Transfer) { t.Amount = MaxAmount.Add(decimal.NewFromInt(1)) },
-		"OCBC beneficiary":  func(t *Transfer) { t.BankBIC = OCBCBIC },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -244,10 +243,6 @@ func TestConfigValidate(t *testing.T) {
 		}
 	}
 
-	if _, ok := BankName(OCBCBIC); ok {
-		t.Error("OCBC itself is not a BI-FAST beneficiary bank")
-	}
-
 	if (Config{PurposeCode: "03"}).Configured() {
 		t.Error("a config with only the default purpose code is not configured")
 	}
@@ -274,8 +269,12 @@ func TestLongRemarksAreCut(t *testing.T) {
 
 func TestParticipants(t *testing.T) {
 	list := Participants()
-	if len(list) != 122 {
-		t.Errorf("got %d participants, want 122", len(list))
+	// OCBC's 122 BI-FAST participants, plus OCBC itself.
+	if len(list) != 123 {
+		t.Errorf("got %d participants, want 123", len(list))
+	}
+	if name, ok := BankName(OCBCBIC); !ok || name != "BANK OCBC NISP" {
+		t.Errorf("OCBCBIC = %q, %v", name, ok)
 	}
 
 	bic := regexp.MustCompile(`^[A-Z0-9]{8}([A-Z0-9]{3})?$`)
@@ -294,5 +293,72 @@ func TestParticipants(t *testing.T) {
 	}
 	if name, _ := BankName("PDJBIDJA"); name != "BANK PEMBANGUNAN DAERAH JAWA BARAT & BANTEN" {
 		t.Errorf("PDJBIDJA = %q", name)
+	}
+}
+
+// iftConfig, iftDate and iftTransfers are the synthetic input of
+// testdata/golden_ift.txt, which emulates OCBC's converter macro
+// (RunNonBulk) for two IFT rows: one over the BI-FAST cap to an OCBC account,
+// one to an OCBC UUS account. Every value is made up.
+var (
+	iftConfig    = goldenConfig
+	iftDate      = time.Date(2026, 12, 12, 13, 0, 0, 0, Jakarta)
+	iftTransfers = []Transfer{
+		{CustomerRef: "HT2612-1-1", BankBIC: OCBCBIC, AccountNumber: "3333333333", AccountName: "PT Supplier Contoh", Amount: decimal.NewFromInt(300_000_000), Remarks: "Pembayaran faktur 123"},
+		{CustomerRef: "HT2612-1-2", BankBIC: OCBCSyariahBIC, AccountNumber: "4444444444", AccountName: "Nama Karyawan C", Amount: decimal.NewFromInt(1_500_000), Remarks: "GAJI NOVEMBER 2026"},
+	}
+)
+
+func TestIFTFileMatchesGolden(t *testing.T) {
+	got, err := File(iftConfig, iftDate, iftTransfers)
+	if err != nil {
+		t.Fatalf("File: %v", err)
+	}
+
+	want, err := os.ReadFile("testdata/golden_ift.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(got, want) {
+		gotLines, wantLines := strings.Split(string(got), "\r\n"), strings.Split(string(want), "\r\n")
+		for i := range min(len(gotLines), len(wantLines)) {
+			for j := range min(len(gotLines[i]), len(wantLines[i])) {
+				if gotLines[i][j] != wantLines[i][j] {
+					t.Fatalf("line %d differs from position %d: got %q, want %q", i+1, j+1, around(gotLines[i], j), around(wantLines[i], j))
+				}
+			}
+		}
+		t.Fatal("files differ")
+	}
+}
+
+func TestInHouse(t *testing.T) {
+	for bic, want := range map[string]bool{OCBCBIC: true, OCBCSyariahBIC: true, "CENAIDJA": false, "": false} {
+		if got := IsInHouse(bic); got != want {
+			t.Errorf("IsInHouse(%q) = %v, want %v", bic, got, want)
+		}
+	}
+}
+
+// A file can mix BI-FAST and IFT lines.
+func TestMixedFile(t *testing.T) {
+	out, err := File(goldenConfig, goldenDate, []Transfer{goldenTransfers[0], iftTransfers[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lines := strings.Split(string(out), "\r\n")
+	if got := lines[0][30:34]; got != "FAST" {
+		t.Errorf("line 1 product = %q", got)
+	}
+	if got := lines[1][30:34]; got != "IFT " {
+		t.Errorf("line 2 product = %q", got)
+	}
+	if got := strings.TrimRight(lines[1][1094:1094+3+20+100+50], " "); got != "" {
+		t.Errorf("IFT bank fields = %q, want blank", got)
+	}
+	if got := strings.TrimRight(lines[1][tlvStart:], " "); got != "" {
+		t.Errorf("IFT TLV = %q, want none", got)
 	}
 }

@@ -1,6 +1,8 @@
-// Package bifast writes OCBC Business "Non Bulk File Upload" files of BI-FAST
-// (FAST01) transfers to account numbers in Indonesia, e.g. to pay salaries or
-// suppliers from an OCBC Indonesia account.
+// Package bifast writes OCBC Business "Non Bulk File Upload" files of
+// transfers to account numbers in Indonesia, e.g. to pay salaries or suppliers
+// from an OCBC Indonesia account: BI-FAST (FAST01) to other banks, and
+// Internal Fund Transfer (IFT) to other OCBC accounts, which OCBC does not
+// accept as BI-FAST.
 //
 // The layout was reverse-engineered from OCBC's NonBulk Fund Transfer
 // converter macro and verified by uploads to OCBC Business: every line is a
@@ -98,13 +100,13 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// Transfer is one BI-FAST transfer to an account number.
+// Transfer is one transfer to an account number: BI-FAST, or an Internal Fund
+// Transfer when the bank is OCBC (see IsInHouse).
 type Transfer struct {
 	// CustomerRef identifies the transfer to OCBC, which rejects one it has
 	// already seen (DoubleCheck_CustRefNo). At most 20 characters.
 	CustomerRef string
-	// BankBIC is the beneficiary bank's BIC, which must be in the BI-FAST
-	// participant list.
+	// BankBIC is the beneficiary bank's BIC, which must be in Participants.
 	BankBIC string
 	// AccountNumber is the beneficiary account: digits, at most 19.
 	AccountNumber string
@@ -120,12 +122,30 @@ type Transfer struct {
 // RemarksLength is the width of the Remarks field.
 const RemarksLength = 100
 
-// OCBCBIC is OCBC Indonesia's own BIC. A transfer to an OCBC account is an
-// in-house transfer, not BI-FAST, so Line refuses it.
+// OCBCBIC is OCBC Indonesia's own BIC. It is not on the BI-FAST participant
+// list, but Participants includes it, so OCBC accounts can be chosen.
 const OCBCBIC = "NISPIDJA"
 
+// OCBCSyariahBIC is OCBC's sharia unit (OCBC UUS), on the BI-FAST participant
+// list as "OCBC UUS". Its accounts are held by OCBC too.
+const OCBCSyariahBIC = "SYONIDJ1"
+
+// ocbcName is how Participants names OCBCBIC.
+const ocbcName = "BANK OCBC NISP"
+
+// IsInHouse reports whether an account at the bank is held by OCBC, the
+// paying bank. OCBC refuses BI-FAST to its own accounts, so Line writes these
+// as Internal Fund Transfers (IFT).
+func IsInHouse(bic string) bool {
+	return bic == OCBCBIC || bic == OCBCSyariahBIC
+}
+
 // MaxAmount is the largest amount of one BI-FAST transfer: Rp 250.000.000.
+// It does not apply to Internal Fund Transfers.
 var MaxAmount = decimal.NewFromInt(250_000_000)
+
+// maxAmountField is the largest amount the 18-character amount field holds.
+var maxAmountField = decimal.RequireFromString("999999999999999")
 
 // Line returns the line of one transfer, without its CRLF.
 func Line(cfg Config, valueDate time.Time, t Transfer) (string, error) {
@@ -145,23 +165,29 @@ func Line(cfg Config, valueDate time.Time, t Transfer) (string, error) {
 	if sanitize(t.AccountName) == "" {
 		return "", fmt.Errorf("%s: account name is empty", t.CustomerRef)
 	}
-	if t.BankBIC == OCBCBIC {
-		return "", fmt.Errorf("%s: transfers to OCBC accounts are in-house transfers, not BI-FAST", t.CustomerRef)
-	}
 	bankName, ok := BankName(t.BankBIC)
 	if !ok {
 		return "", fmt.Errorf("%s: BIC %q is not in OCBC's BI-FAST participant list", t.CustomerRef, t.BankBIC)
 	}
-	amount, err := formatAmount(t.Amount)
+	inHouse := IsInHouse(t.BankBIC)
+	amount, err := formatAmount(t.Amount, inHouse)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", t.CustomerRef, err)
+	}
+
+	// An Internal Fund Transfer has no beneficiary bank and no TLV block;
+	// every other field is as for BI-FAST (OCBC's converter writes both from
+	// the same columns).
+	productType := "FAST"
+	if inHouse {
+		productType = "IFT "
 	}
 
 	var b strings.Builder
 	b.Grow(LineLength)
 
 	b.WriteString(text(cfg.OrgID, 30))
-	b.WriteString("FAST")
+	b.WriteString(productType)
 	b.WriteString(text(t.CustomerRef, 20))
 	b.WriteString(valueDate.In(Jakarta).Format("20060102"))
 	b.WriteString("IDR")
@@ -186,10 +212,14 @@ func Line(cfg Config, valueDate time.Time, t Transfer) (string, error) {
 	b.WriteString(blank(300)) // PayeeAddr1-3
 
 	b.WriteString(blank(3)) // BeneBankID: must stay blank
-	b.WriteString(text(t.BankBIC, 20))
-	// The participant name, verbatim: OCBC matches it exactly, and some
-	// names contain '&' or parentheses, which the sanitizer would drop.
-	b.WriteString(pad(bankName, 100))
+	if inHouse {
+		b.WriteString(blank(20 + 100)) // no beneficiary bank
+	} else {
+		b.WriteString(text(t.BankBIC, 20))
+		// The participant name, verbatim: OCBC matches it exactly, and some
+		// names contain '&' or parentheses, which the sanitizer would drop.
+		b.WriteString(pad(bankName, 100))
+	}
 	b.WriteString(blank(50)) // BeneBankBranchName: must stay blank
 	b.WriteString(blank(2))  // BeneBankCountryCode
 	b.WriteString(blank(19)) // LLD / compliance
@@ -217,10 +247,12 @@ func Line(cfg Config, valueDate time.Time, t Transfer) (string, error) {
 		return "", fmt.Errorf("internal error: TLV block starts at %d, want %d", b.Len()+1, tlvStart+1)
 	}
 
-	b.WriteString(tlv("1006", "FAST01"))
-	b.WriteString(tlv("1008", "IDR"))
-	b.WriteString(tlv("1009", cfg.DebitAccountNo))
-	b.WriteString(tlv("1010", cfg.PurposeCode))
+	if !inHouse {
+		b.WriteString(tlv("1006", "FAST01"))
+		b.WriteString(tlv("1008", "IDR"))
+		b.WriteString(tlv("1009", cfg.DebitAccountNo))
+		b.WriteString(tlv("1010", cfg.PurposeCode))
+	}
 
 	if b.Len() > LineLength {
 		return "", fmt.Errorf("%s: line is %d characters, more than %d", t.CustomerRef, b.Len(), LineLength)
@@ -262,16 +294,21 @@ func File(cfg Config, valueDate time.Time, transfers []Transfer) ([]byte, error)
 }
 
 // formatAmount formats a whole number of rupiah as 18 zero-padded
-// characters with two decimals, e.g. 10000 → "000000000010000.00".
-func formatAmount(amount decimal.Decimal) (string, error) {
+// characters with two decimals, e.g. 10000 → "000000000010000.00". Only
+// BI-FAST amounts are capped at MaxAmount.
+func formatAmount(amount decimal.Decimal, inHouse bool) (string, error) {
 	if !amount.IsPositive() {
 		return "", fmt.Errorf("amount %s must be positive", amount)
 	}
 	if !amount.Equal(amount.Truncate(0)) {
 		return "", fmt.Errorf("amount %s must be a whole number of rupiah", amount)
 	}
-	if amount.GreaterThan(MaxAmount) {
+	if !inHouse && amount.GreaterThan(MaxAmount) {
 		return "", fmt.Errorf("amount %s is more than the BI-FAST limit of %s", amount, MaxAmount)
+	}
+
+	if amount.GreaterThan(maxAmountField) {
+		return "", fmt.Errorf("amount %s is too large", amount)
 	}
 
 	s := amount.Truncate(0).String() + ".00"

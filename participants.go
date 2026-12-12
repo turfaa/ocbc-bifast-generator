@@ -16,7 +16,7 @@ import (
 //go:embed participants.json
 var participantsJSON []byte
 
-// Participant is a bank on OCBC's BI-FAST participant list.
+// Participant is a bank on OCBC's BI-FAST participant list, or OCBC itself.
 type Participant struct {
 	BIC  string `json:"bic"`
 	Name string `json:"name"`
@@ -36,6 +36,9 @@ func init() {
 	}
 
 	participantsByBIC = file.Participants
+	// OCBC is not on its own BI-FAST list, but its accounts can be paid by
+	// Internal Fund Transfer.
+	participantsByBIC[OCBCBIC] = ocbcName
 	for bic, name := range file.Participants {
 		participantList = append(participantList, Participant{BIC: bic, Name: name})
 	}
@@ -45,13 +48,15 @@ func init() {
 }
 
 // BankName returns the participant name of a BIC, and whether the BIC is on
-// the list.
+// the list. OCBCBIC is on it, as "BANK OCBC NISP".
 func BankName(bic string) (string, bool) {
 	name, ok := participantsByBIC[bic]
 	return name, ok
 }
 
-// Participants returns every participant, ordered by name.
+// Participants returns every bank a transfer can go to, ordered by name: the
+// BI-FAST participants and OCBC itself (OCBCBIC), whose accounts are paid by
+// Internal Fund Transfer, like OCBC UUS (OCBCSyariahBIC).
 func Participants() []Participant {
 	return slices.Clone(participantList)
 }

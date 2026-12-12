@@ -1,9 +1,11 @@
 # ocbc-bifast-generator
 
-A Go package that writes **OCBC Business "Non Bulk File Upload"** files of
-**BI-FAST** (`FAST01`) transfers, for paying many Indonesian bank accounts
-from an OCBC Indonesia account in one upload: salaries, supplier invoices, and
-so on.
+A Go package that writes **OCBC Business "Non Bulk File Upload"** files for
+paying many Indonesian bank accounts from an OCBC Indonesia account in one
+upload: salaries, supplier invoices, and so on. Transfers to other banks are
+**BI-FAST** (`FAST01`); transfers to OCBC accounts are **Internal Fund
+Transfers** (`IFT`), because OCBC does not accept BI-FAST to itself. One file
+can mix both.
 
 ```go
 import bifast "github.com/turfaa/ocbc-bifast-generator"
@@ -53,6 +55,12 @@ characters, terminated by CRLF, with no header or trailer. The main fields
 | 1293 | 109 | Sender e-mail notification (completed, rejected, suspected) |
 | 1710 | … | TLV block: `1006` product `FAST01`, `1008` `IDR`, `1009` debit account, `1010` purpose code |
 
+An **IFT** line (beneficiary bank `NISPIDJA`, OCBC, or `SYONIDJ1`, OCBC UUS)
+is the same record with product type `IFT` and with the beneficiary bank
+BIC and name and the TLV block left blank. Its layout comes from the IFT
+branch of OCBC's converter macro (version 14032026); `testdata/golden_ift.txt`
+emulates that macro's output and pins the bytes.
+
 Text fields are upper-cased and keep only `A–Z 0–9`, space and `, . / - '`
 (`SanitizeText`); bank names are written verbatim. The rest of each line is
 spaces. The layout was reverse-engineered from OCBC's NonBulk Fund Transfer
@@ -61,12 +69,12 @@ pins the bytes.
 
 ## Rules enforced
 
-- The amount is a positive whole number of rupiah, at most Rp 250.000.000
-  (`MaxAmount`, the BI-FAST limit).
+- The amount is a positive whole number of rupiah. BI-FAST amounts are at
+  most Rp 250.000.000 (`MaxAmount`); IFT amounts have no such limit.
 - The beneficiary bank is on OCBC's BI-FAST participant list
   (`participants.json`, from OCBC Business → General Info → BI-FAST
-  Participant) and is not OCBC itself (`OCBCBIC`): OCBC-to-OCBC is an in-house
-  transfer.
+  Participant) or is OCBC itself (`OCBCBIC`, listed as "BANK OCBC NISP" by
+  `Participants`). `IsInHouse` tells which transfers are written as IFT.
 - Account numbers are 1–19 digits; customer refs 1–20 characters.
 
 ## Updating the participant list
