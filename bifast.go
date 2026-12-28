@@ -89,7 +89,7 @@ func (c Config) Validate() error {
 	if !purposeCodes[c.PurposeCode] {
 		problems = append(problems, "purpose_code must be 01, 02, 03 or 99")
 	}
-	if c.NotifySenderEmail != "" && (!emailRe.MatchString(c.NotifySenderEmail) || len(c.NotifySenderEmail) > 100) {
+	if c.NotifySenderEmail != "" && !ValidEmail(c.NotifySenderEmail) {
 		problems = append(problems, "notify_sender_email is not a valid email address of at most 100 characters")
 	}
 
@@ -117,6 +117,18 @@ type Transfer struct {
 	// Remarks is shown on the transfer, e.g. "GAJI OKTOBER 2026". It is
 	// written as SanitizeText returns it, cut to RemarksLength characters.
 	Remarks string
+	// NotifyEmail, when set, is the beneficiary's address, which OCBC emails
+	// about the transfer. It must be a ValidEmail.
+	NotifyEmail string
+}
+
+// MaxEmailLength is the width of the notification address fields.
+const MaxEmailLength = 100
+
+// ValidEmail reports whether an address can be written to a file, as
+// Config.NotifySenderEmail or Transfer.NotifyEmail.
+func ValidEmail(email string) bool {
+	return len(email) <= MaxEmailLength && emailRe.MatchString(email)
 }
 
 // RemarksLength is the width of the Remarks field.
@@ -164,6 +176,9 @@ func Line(cfg Config, valueDate time.Time, t Transfer) (string, error) {
 	}
 	if sanitize(t.AccountName) == "" {
 		return "", fmt.Errorf("%s: account name is empty", t.CustomerRef)
+	}
+	if t.NotifyEmail != "" && !ValidEmail(t.NotifyEmail) {
+		return "", fmt.Errorf("%s: notify email is not a valid email address of at most %d characters", t.CustomerRef, MaxEmailLength)
 	}
 	bankName, ok := BankName(t.BankBIC)
 	if !ok {
@@ -238,7 +253,16 @@ func Line(cfg Config, valueDate time.Time, t Transfer) (string, error) {
 		b.WriteString(blank(5 + 100))
 	}
 
-	b.WriteString("0" + blank(5+100))                          // beneficiary notification off
+	// Beneficiary notification: on; channel; address.
+	if t.NotifyEmail != "" {
+		b.WriteString("1")
+		b.WriteString("EMAIL")
+		b.WriteString(pad(t.NotifyEmail, MaxEmailLength)) // keeps its case and '@'
+	} else {
+		b.WriteString("0")
+		b.WriteString(blank(5 + MaxEmailLength))
+	}
+
 	b.WriteString("0" + blank(2) + "0 " + blank(8) + blank(8)) // not recurring
 	b.WriteString(blank(1 + 40 + 100 + 20))                    // not saved as beneficiary
 	b.WriteString(blank(20))                                   // UnderlyingType, UnderlyingDoc

@@ -178,6 +178,8 @@ func TestLineRejects(t *testing.T) {
 		"empty name":        func(t *Transfer) { t.AccountName = "@@@" },
 		"long ref":          func(t *Transfer) { t.CustomerRef = strings.Repeat("A", 21) },
 		"lower-case ref":    func(t *Transfer) { t.CustomerRef = "gj1" },
+		"bad notify email":  func(t *Transfer) { t.NotifyEmail = "not an email" },
+		"long notify email": func(t *Transfer) { t.NotifyEmail = strings.Repeat("a", 100) + "@example.com" },
 		"over BI-FAST cap":  func(t *Transfer) { t.Amount = MaxAmount.Add(decimal.NewFromInt(1)) },
 	}
 	for name, mutate := range cases {
@@ -360,5 +362,44 @@ func TestMixedFile(t *testing.T) {
 	}
 	if got := strings.TrimRight(lines[1][tlvStart:], " "); got != "" {
 		t.Errorf("IFT TLV = %q, want none", got)
+	}
+}
+
+// NotifyEmail fills only the beneficiary notification (positions 1402-1507),
+// for BI-FAST and IFT lines, and leaves the sender's as configured.
+func TestBeneficiaryNotification(t *testing.T) {
+	const email = "Penerima.Contoh+gaji@example.com"
+
+	for _, senderEmail := range []string{"", "payroll@example.com"} {
+		for _, tr := range []Transfer{goldenTransfers[0], iftTransfers[1]} {
+			cfg := goldenConfig
+			cfg.NotifySenderEmail = senderEmail
+
+			off, err := Line(cfg, goldenDate, tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr.NotifyEmail = email
+			on, err := Line(cfg, goldenDate, tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(on) != LineLength {
+				t.Errorf("line is %d characters, want %d", len(on), LineLength)
+			}
+			if got, want := off[1401:1507], "0"+strings.Repeat(" ", 105); got != want {
+				t.Errorf("off = %q", got)
+			}
+			if got, want := on[1401:1507], "1EMAIL"+email+strings.Repeat(" ", 100-len(email)); got != want {
+				t.Errorf("on = %q, want %q", got, want)
+			}
+			if on[:1401] != off[:1401] || on[1507:] != off[1507:] {
+				t.Error("NotifyEmail changed other fields")
+			}
+			if senderEmail == "" && strings.Contains(on[:1401], "@") {
+				t.Error("the sender notification has an address")
+			}
+		}
 	}
 }

@@ -25,6 +25,7 @@ file, err := bifast.File(cfg, valueDate, []bifast.Transfer{{
 	AccountName:   "Nama Penerima",
 	Amount:        decimal.NewFromInt(1_500_000), // whole rupiah, ≤ Rp 250.000.000
 	Remarks:       "Pembayaran faktur 123",       // ≤ 100 chars after SanitizeText
+	// NotifyEmail: "penerima@example.com", // optional: OCBC emails the beneficiary
 }})
 ```
 
@@ -53,6 +54,7 @@ characters, terminated by CRLF, with no header or trailer. The main fields
 | 1118 | 100 | Beneficiary bank name, exactly as in OCBC's participant list |
 | 1289 | 4 | Duplicate checks: customer ref on, amount and currency off (`1000`) |
 | 1293 | 109 | Sender e-mail notification (completed, rejected, suspected) |
+| 1402 | 106 | Beneficiary e-mail notification: `1` + `EMAIL` + address, or `0` and blanks |
 | 1710 | … | TLV block: `1006` product `FAST01`, `1008` `IDR`, `1009` debit account, `1010` purpose code |
 
 An **IFT** line (beneficiary bank `NISPIDJA`, OCBC, or `SYONIDJ1`, OCBC UUS)
@@ -65,7 +67,9 @@ Text fields are upper-cased and keep only `A–Z 0–9`, space and `, . / - '`
 (`SanitizeText`); bank names are written verbatim. The rest of each line is
 spaces. The layout was reverse-engineered from OCBC's NonBulk Fund Transfer
 converter and verified by uploads to OCBC Business; `testdata/golden.txt`
-pins the bytes.
+pins the bytes. The beneficiary notification follows the converter's field
+widths and the sender notification's values, but no upload with it on has been
+verified yet: try a single transfer first.
 
 ## Rules enforced
 
@@ -75,6 +79,8 @@ pins the bytes.
   (`participants.json`, from OCBC Business → General Info → BI-FAST
   Participant) or is OCBC itself (`OCBCBIC`, listed as "BANK OCBC NISP" by
   `Participants`). `IsInHouse` tells which transfers are written as IFT.
+- Notification e-mail addresses are valid and at most 100 characters
+  (`ValidEmail`).
 - Account numbers are 1–19 digits; customer refs 1–20 characters.
 
 ## Updating the participant list
